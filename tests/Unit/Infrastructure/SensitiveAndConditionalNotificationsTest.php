@@ -21,7 +21,6 @@ use Phil\FormsBundle\Infrastructure\Mailer\EmailNotifier;
 use Phil\FormsBundle\Infrastructure\Privacy\FormEntriesPrivacy;
 use Phil\FormsBundle\Infrastructure\Webhook\WebhookNotifier;
 use Phil\FormsBundle\Tests\Unit\Fixtures\Database;
-use Phil\FormsBundle\Tests\Unit\Fixtures\MutableClock;
 use Phil\FormsBundle\Tests\Unit\Fixtures\RecordingMailer;
 use Phil\PrivacyBundle\Domain\Subject\DataSubject;
 use PHPUnit\Framework\Assert;
@@ -29,6 +28,7 @@ use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
 use SensitiveParameter;
 use Symfony\Bridge\Twig\Mime\TemplatedEmail;
+use Symfony\Component\Clock\MockClock;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
 use Symfony\Component\Mailer\Envelope;
@@ -37,6 +37,8 @@ use Symfony\Component\Mailer\SentMessage;
 use Symfony\Component\Mailer\Transport\TransportInterface;
 use Symfony\Component\Mime\Address;
 use Symfony\Component\Mime\RawMessage;
+use Symfony\Component\RateLimiter\Exception\RateLimitExceededException;
+use Symfony\Component\RateLimiter\RateLimit;
 
 /**
  * The emails a form sends under conditions, and what leaves of a sensitive value: nothing by email or webhook, the
@@ -130,6 +132,45 @@ final class SensitiveAndConditionalNotificationsTest extends TestCase
         self::assertSame(['all@example.com', 'sales@example.com', 'third@example.com'], $mailer->tried);
     }
 
+    public function testATransportPastItsRateLimitIsAFailureThrownOnceTheOtherEmailsAreTried(): void
+    {
+        $mailer = new class implements TransportInterface {
+            /** @var list<string> */
+            public array $tried = [];
+
+            #[Override]
+            public function send(RawMessage $message, ?Envelope $envelope = null): ?SentMessage
+            {
+                Assert::assertInstanceOf(TemplatedEmail::class, $message);
+                $this->tried[] = $message->getTo()[0]->getAddress();
+
+                if ('all@example.com' === $message->getTo()[0]->getAddress()) {
+                    throw new RateLimitExceededException(new RateLimit(0, new DateTimeImmutable('+1 minute'), false, 10));
+                }
+
+                return null;
+            }
+
+            #[Override]
+            public function __toString(): string
+            {
+                return 'test://';
+            }
+        };
+        $form = $this->form();
+        $form->notifyAlso([Notification::to(['sales@example.com']), Notification::to(['third@example.com'])]);
+
+        try {
+            new EmailNotifier($mailer, 'site@example.com')->notify($form->submit(['department' => 'Sales'], new DateTimeImmutable(), allowUnsealed: true));
+            self::fail('failed');
+        } catch (NotificationFailed $notificationFailed) {
+            self::assertSame('The email notification failed: Rate Limit Exceeded', $notificationFailed->getMessage());
+            self::assertInstanceOf(RateLimitExceededException::class, $notificationFailed->getPrevious());
+        }
+
+        self::assertSame(['all@example.com', 'sales@example.com', 'third@example.com'], $mailer->tried);
+    }
+
     public function testASensitiveValueIsWithheldFromTheWebhook(): void
     {
         $form = $this->form();
@@ -141,7 +182,7 @@ final class SensitiveAndConditionalNotificationsTest extends TestCase
 
             return new MockResponse('', ['http_code' => 200]);
         });
-        $notifier = new WebhookNotifier($client, 'whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw', new MutableClock(new DateTimeImmutable('2026-11-11 12:00 UTC')));
+        $notifier = new WebhookNotifier($client, 'whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw', new MockClock(new DateTimeImmutable('2026-11-11 12:00 UTC')));
 
         $notifier->notify($form->submit(['name' => 'Ada', 'private' => 'ada@home.example', 'department' => 'Sales'], new DateTimeImmutable(), allowUnsealed: true));
         $notifier->notify(Form::create('plain', 'Plain', [Field::of('name', 'Name', FieldType::Text)])->submit(['name' => 'Ada'], new DateTimeImmutable()));
