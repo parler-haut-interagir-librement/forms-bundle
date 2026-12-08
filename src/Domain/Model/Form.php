@@ -6,6 +6,8 @@ namespace Phil\FormsBundle\Domain\Model;
 
 use DateTimeImmutable;
 use Doctrine\ORM\Mapping as ORM;
+use Phil\EmailAddress\EmailAddress;
+use Phil\EmailAddress\Exception\InvalidEmailAddress;
 use Phil\FormsBundle\Domain\Contract\ConditionEvaluator;
 use Phil\FormsBundle\Domain\Contract\FieldSealer;
 use Phil\FormsBundle\Domain\Exception\InvalidEntry;
@@ -16,6 +18,9 @@ use Phil\FormsBundle\Domain\Logic\BasicConditions;
 use Phil\FormsBundle\Domain\Subject\EmailDigester;
 use Phil\FormsBundle\Domain\ValueObject\Field;
 use Phil\FormsBundle\Domain\ValueObject\Notification;
+use Phil\Url\Exception\InvalidUrl;
+use Phil\Url\ShownAddress;
+use Phil\Url\Url;
 use Symfony\Component\Uid\Uuid;
 
 /**
@@ -34,6 +39,9 @@ final class Form
 {
     /** The most notifications a form sends beside the one to its recipients. */
     public const int MAX_NOTIFICATIONS = 20;
+
+    /** The longest webhook URL, in characters, written in full: its column holds no more. */
+    public const int MAX_WEBHOOK_LENGTH = 2000;
 
     /**
      * The fields built from their definitions, and those definitions: built again when the definitions change, by
@@ -60,7 +68,7 @@ final class Form
         private array $fields,
         #[ORM\Column(name: 'recipients', type: 'json')]
         private array $recipients,
-        #[ORM\Column(name: 'webhook_url', length: 2000, nullable: true)]
+        #[ORM\Column(name: 'webhook_url', length: self::MAX_WEBHOOK_LENGTH, nullable: true)]
         private ?string $webhookUrl,
         #[ORM\Column(name: 'retention_days')]
         private int $retentionDays,
@@ -157,23 +165,44 @@ final class Form
 
     /**
      * @param list<string> $recipients email addresses
-     * @param string|null  $webhookUrl an `https` URL, whose host is a name or a public address: entries carry personal
-     *                                 data, never sent in clear nor to the server's own network
+     * @param string|null  $webhookUrl an `https` URL read by `phil/url`, whose host is a public name, never an IP address
+     *                                 nor `localhost`: entries carry personal data, never sent in clear nor to the
+     *                                 server's own network; kept in its canonical form
      */
     public function notify(array $recipients, ?string $webhookUrl = null): void
     {
-        foreach ($recipients as $recipient) {
-            if (false === filter_var($recipient, \FILTER_VALIDATE_EMAIL)) {
-                throw InvalidForm::because(\sprintf('"%s" is not an email address.', $recipient));
+        // An address is personal data: the message names the recipient by its position, never by its address.
+        foreach ($recipients as $position => $recipient) {
+            if (!$this->isEmailAddress($recipient)) {
+                throw InvalidForm::because(\sprintf('The recipient %d of the notifications is not an email address.', $position + 1));
             }
         }
 
-        if (null !== $webhookUrl) {
-            $this->checkWebhook($webhookUrl);
-        }
+        $webhook = null === $webhookUrl ? null : $this->webhook($webhookUrl);
 
         $this->recipients = array_values(array_unique($recipients));
-        $this->webhookUrl = $webhookUrl;
+        $this->webhookUrl = $webhook;
+    }
+
+    /**
+     * The stored webhook URL read again by the rules of `notify()`, for a URL stored before them: kept in its
+     * canonical form when they accept it, left as it is when they refuse it.
+     *
+     * @return bool whether the stored URL changed
+     *
+     * @throws InvalidForm when the rules refuse the stored URL
+     */
+    public function rereadWebhook(): bool
+    {
+        if (null === $this->webhookUrl) {
+            return false;
+        }
+
+        $webhook = $this->webhook($this->webhookUrl);
+        $changed = $webhook !== $this->webhookUrl;
+        $this->webhookUrl = $webhook;
+
+        return $changed;
     }
 
     /**
@@ -207,22 +236,36 @@ final class Form
     }
 
     /**
-     * @throws InvalidForm when the URL is not `https`, or its host is the server's own or an address of a private,
-     *                     loopback, link-local or reserved network
+     * The webhook URL in the canonical form `phil/url` gives it, as the browser reads it: an IP address, a single name,
+     * a user name or a password is refused there, so that no address of the server's own network can be written.
+     *
+     * @throws InvalidForm when the URL is not an `https` URL whose host is a name, or its host is `localhost` or a name
+     *                     under `.localhost`, or its canonical form is longer than the 2000 characters of its column
      */
-    private function checkWebhook(string $url): void
+    private function webhook(string $url): string
     {
-        if (mb_strlen($url) > 2000 || 1 !== preg_match('{^https://([^\s/?#@]+@)?(?<host>\[[0-9A-Fa-f:.]+\]|[^\s/?#:@\[\]]+)(:\d{1,5})?([/?#]\S*)?$}iD', $url, $match)) {
-            throw InvalidForm::because(\sprintf('"%s" is not an https URL.', $url));
+        try {
+            // `localhost` is read so as to be refused with its own reason, below.
+            $webhook = Url::fromString($url, allowLocalhost: true);
+        } catch (InvalidUrl $invalidUrl) {
+            throw InvalidForm::because(\sprintf('"%s" is not an https URL on a host name.', ShownAddress::of($url)), $invalidUrl);
         }
 
-        $host = strtolower(rtrim(trim($match['host'], '[]'), '.'));
-        $address = filter_var($host, \FILTER_VALIDATE_IP);
-        $public = false === $address || false !== filter_var($host, \FILTER_VALIDATE_IP, \FILTER_FLAG_NO_PRIV_RANGE | \FILTER_FLAG_NO_RES_RANGE);
-
-        if ('localhost' === $host || str_ends_with($host, '.localhost') || !$public || (false === $address && 1 === preg_match('/^[0-9.]+$/', $host))) {
-            throw InvalidForm::because(\sprintf('"%s" points at the server\'s own network: a webhook goes to a public host.', $url));
+        if ('https' !== $webhook->scheme) {
+            throw InvalidForm::because(\sprintf('"%s" is not an https URL on a host name.', ShownAddress::of($url)));
         }
+
+        if ('localhost' === $webhook->host || str_ends_with($webhook->host, '.localhost')) {
+            throw InvalidForm::because(\sprintf('"%s" points at the server\'s own network: a webhook goes to a public host.', ShownAddress::of($url)));
+        }
+
+        $canonical = $webhook->toString();
+
+        if (\strlen($canonical) > self::MAX_WEBHOOK_LENGTH) {
+            throw InvalidForm::because(\sprintf('A webhook URL is %d characters at most once written in full; "%s" is %d.', self::MAX_WEBHOOK_LENGTH, ShownAddress::of($url), \strlen($canonical)));
+        }
+
+        return $canonical;
     }
 
     /**
@@ -459,5 +502,23 @@ final class Form
         }
 
         return $days;
+    }
+
+    /**
+     * An address `phil/email-address` reads as written: no space around it, a domain in any script.
+     */
+    private function isEmailAddress(string $value): bool
+    {
+        if ($value !== trim($value, " \t\r\n")) {
+            return false;
+        }
+
+        try {
+            EmailAddress::parse($value);
+        } catch (InvalidEmailAddress) {
+            return false;
+        }
+
+        return true;
     }
 }

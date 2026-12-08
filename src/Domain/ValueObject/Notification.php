@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Phil\FormsBundle\Domain\ValueObject;
 
+use Phil\EmailAddress\EmailAddress;
+use Phil\EmailAddress\Exception\InvalidEmailAddress;
 use Phil\FormsBundle\Domain\Exception\InvalidForm;
 
 /**
@@ -44,9 +46,10 @@ final readonly class Notification
             throw InvalidForm::because(\sprintf('A notification goes to 1 to %d addresses.', self::MAX_RECIPIENTS));
         }
 
-        foreach ($recipients as $recipient) {
-            if (false === filter_var($recipient, \FILTER_VALIDATE_EMAIL)) {
-                throw InvalidForm::because(\sprintf('"%s" is not an email address.', $recipient));
+        // An address is personal data: the message names the recipient by its position, never by its address.
+        foreach ($recipients as $position => $recipient) {
+            if (!self::isEmailAddress($recipient)) {
+                throw InvalidForm::because(\sprintf('The recipient %d of the notification is not an email address.', $position + 1));
             }
         }
 
@@ -105,5 +108,23 @@ final readonly class Notification
         }, $this->subject);
 
         return mb_substr(trim((string) $subject), 0, 255);
+    }
+
+    /**
+     * An address `phil/email-address` reads as written: no space around it, a domain in any script.
+     */
+    private static function isEmailAddress(string $value): bool
+    {
+        if ($value !== trim($value, " \t\r\n")) {
+            return false;
+        }
+
+        try {
+            EmailAddress::parse($value);
+        } catch (InvalidEmailAddress) {
+            return false;
+        }
+
+        return true;
     }
 }

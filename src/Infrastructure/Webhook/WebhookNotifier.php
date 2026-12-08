@@ -12,6 +12,7 @@ use Phil\StandardWebhooks\HmacSecret;
 use Phil\StandardWebhooks\Signer;
 use Phil\StandardWebhooks\WebhookId;
 use Phil\StandardWebhooks\WebhookTimestamp;
+use Phil\Url\ShownAddress;
 use Psr\Clock\ClockInterface;
 use RuntimeException;
 use SensitiveParameter;
@@ -87,11 +88,13 @@ final readonly class WebhookNotifier implements EntryNotifier
                 'timeout' => $this->timeout,
             ])->getStatusCode();
         } catch (TransportExceptionInterface $transportException) {
-            throw NotificationFailed::because('webhook', $transportException);
+            // The HTTP client writes the whole URL into its error, which a log would keep: only its message goes on,
+            // with each URL shown by its origin.
+            throw NotificationFailed::because('webhook', new RuntimeException(ShownAddress::in($transportException->getMessage())));
         }
 
         if ($status < 200 || $status > 299) {
-            throw NotificationFailed::because('webhook', new RuntimeException(\sprintf('%s answered %d.', $url, $status)));
+            throw NotificationFailed::because('webhook', new RuntimeException(\sprintf('%s answered %d.', ShownAddress::of($url), $status)));
         }
     }
 }
