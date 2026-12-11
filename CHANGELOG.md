@@ -6,6 +6,22 @@ All notable changes to `phil/forms-bundle` will be documented in this file.
 
 Updates should follow the [Keep a CHANGELOG](https://keepachangelog.com/) principles.
 
+## 0.4.0-alpha - 2026-12-11
+
+### Security
+
+- Requires Symfony UX 3.9 (`symfony/stimulus-bundle`), for its hardening of the requests the components answer; earlier
+  versions are no longer accepted.
+
+### Changed
+
+- Accepts `phil/spam-protection-bundle` 0.4.0-alpha, released the same day, as well as 0.3.2.
+- A sealed value names its algorithm: `KeyManagementFieldSealer` seals in format 3, whose envelope starts with the
+  format byte and a byte of algorithm, `1` for the KeyManagement component's envelope encryption, both authenticated
+  with the value ahead of its context (DM-1, cryptographic agility). Values of format 2 still open; values of format 3
+  do not open with an earlier release. `KeyManagementFieldSealer::FORMAT` is now 3; `LEGACY_FORMAT` and `ALGORITHM`
+  are new.
+
 ## 0.3.1-alpha - 2026-12-08
 
 ### Security
