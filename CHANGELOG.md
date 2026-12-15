@@ -6,6 +6,21 @@ All notable changes to `phil/forms-bundle` will be documented in this file.
 
 Updates should follow the [Keep a CHANGELOG](https://keepachangelog.com/) principles.
 
+## 0.4.1-alpha - 2026-12-15
+
+### Security
+
+- An access or erasure request by address no longer reaches the entries a signed-in person sent: the digest of the
+  designated email field now matches only the entries kept without an identifier, the ones already kept included.
+  Before, proving a mailbox, as `phil/privacy-bundle`'s requests without an account do, exported the entries of every
+  account that typed that address, their sealed values opened, or erased them (P-3 of the audit of 2026-12-13).
+- Requires `phil/spam-protection-bundle` 0.4.1-alpha, its latest security release; earlier versions are no longer
+  accepted.
+
+### Changed
+
+- Accepts `phil/url` 0.2, the minor version its main branch opens, as well as 0.1.6.
+
 ## 0.4.0-alpha - 2026-12-11
 
 ### Security
