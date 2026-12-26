@@ -43,6 +43,11 @@ Exporting gives each entry's form, dates, language and values; erasing deletes t
 `phil_form_entry` as `deleted`, the same report on a second run. The emails and webhooks already sent are outside the
 bundle.
 
+With [personal links](forms.md#a-personal-link), the export also lists the person's `invitations`, answered or not: the
+form, the moments of the link, the reminders and the entry that answered, never the digest of the link. Erasing deletes
+them, whose links open nothing any more, and reports `phil_access_link_invitation` too. They are found by the
+recipient's identifier as it was given to `invite()`.
+
 ## Sensitive values
 
 The values of sensitive fields are sealed before the entry is kept. The default sealer is `KeyManagementFieldSealer`,
@@ -125,3 +130,28 @@ bin/console phil:forms:purge --batch=500
 The command deletes the entries whose time is over, a batch at a time until none is left; run it every night by
 cron or a schedule. `Retention::purge($limit)` does the same from code. Removing a form through the repository
 removes its entries and its counts of places with it; an entry removed gives back the places it took.
+
+The command also deletes the invitations of the personal links: with the entry that answered them, or, without an
+answer, once the link has expired. From code, `Retention::purgeLinks($limit)` deletes the expired ones. The counts that
+`phil/access-links` gives go down accordingly. A form removed leaves its invitations until they expire; once
+`links.keys` is emptied, nothing purges them any more: empty the two tables of `phil/access-links`, or keep the keys
+until the last link has expired.
+
+## Attached files
+
+The bundle takes no upload. An application that takes one keeps the file where it wants and attaches its reference to
+the entry; the file then leaves with the entry, whatever removes it — the purge, an erasure request, the removal of the
+entry or of its form:
+
+```php
+$repository->save($entry);
+$attachments->attach($entry, 'uploads/3f1c.pdf');   // EntryAttachments
+$attachments->of($entry);                           // ['uploads/3f1c.pdf']
+```
+
+The application says how a file is deleted, with a service aliased as `AttachmentStore`; without one, `attach()` refuses
+the file. A reference is personal data when it holds the name of the file: prefer a random one.
+
+The files are deleted after the database let the entry go, never before: a transaction rolled back keeps both. A file
+whose deletion failed, or whose entry was removed inside a transaction of the application's own, stays listed, and the
+next `phil:forms:purge` tries again; the command fails, with the number of files left, until none is.

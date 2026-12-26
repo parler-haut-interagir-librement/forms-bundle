@@ -6,7 +6,10 @@ namespace Phil\FormsBundle\Infrastructure\Privacy;
 
 use DateTimeInterface;
 use Override;
+use Phil\AccessLinks\Dbal\DbalInvitationStore;
+use Phil\FormsBundle\Application\Contract\LinkRecords;
 use Phil\FormsBundle\Application\SealedValues;
+use Phil\FormsBundle\Domain\Contract\EntryAttachments;
 use Phil\FormsBundle\Domain\Exception\UnreadableValue;
 use Phil\FormsBundle\Domain\Model\Entry;
 use Phil\FormsBundle\Domain\Repository\FormRepository;
@@ -23,7 +26,9 @@ use Phil\PrivacyBundle\Domain\Subject\ModuleName;
  * were known by, or by the digest of the address in a form's designated email field — the request's subject
  * being then that address. An address reaches only the entries sent without an identifier: one that a signed-in
  * person sent stays theirs, whatever address they typed. The values kept sealed are exported opened; one that no
- * longer opens is left out, its field named under `unreadable`. Erasing deletes the entries.
+ * longer opens is left out, its field named under `unreadable`; the references of the files attached to the entry are
+ * exported under `attachments`. The personal links sent to the identifier are exported under `invitations`, answered or
+ * not. Erasing deletes the entries, their files with them, and those invitations, whose links open nothing any more.
  */
 final readonly class FormEntriesPrivacy implements PersonalDataExporter, PersonalDataEraser
 {
@@ -37,6 +42,8 @@ final readonly class FormEntriesPrivacy implements PersonalDataExporter, Persona
         private FormRepository $forms,
         private EmailDigester $digester,
         ?SealedValues $values = null,
+        private ?EntryAttachments $attachments = null,
+        private ?LinkRecords $links = null,
     ) {
         $this->values = $values ?? new SealedValues();
     }
@@ -50,9 +57,10 @@ final readonly class FormEntriesPrivacy implements PersonalDataExporter, Persona
     #[Override]
     public function export(DataSubject $subject): array
     {
-        $entries = $this->entries($subject);
-
-        return [] === $entries ? [] : ['entries' => array_map($this->exported(...), $entries)];
+        return array_filter([
+            'entries' => array_map($this->exported(...), $this->entries($subject)),
+            'invitations' => $this->links?->about($subject->value) ?? [],
+        ], static fn (array $records): bool => [] !== $records);
     }
 
     /**
@@ -76,6 +84,12 @@ final readonly class FormEntriesPrivacy implements PersonalDataExporter, Persona
             $exported['unreadable'] = $entry->sealed;
         }
 
+        $attachments = $this->attachments?->of($entry) ?? [];
+
+        if ([] !== $attachments) {
+            $exported['attachments'] = $attachments;
+        }
+
         return $exported;
     }
 
@@ -83,12 +97,19 @@ final readonly class FormEntriesPrivacy implements PersonalDataExporter, Persona
     public function erase(DataSubject $subject): ErasureReport
     {
         $entries = $this->entries($subject);
+        $effects = [self::STORE => ErasureEffect::Deleted];
+
+        if ($this->links instanceof LinkRecords) {
+            $this->links->erase($subject->value);
+            $this->links->eraseAnsweredBy(...$entries);
+            $effects[DbalInvitationStore::INVITATION_TABLE] = ErasureEffect::Deleted;
+        }
 
         if ([] !== $entries) {
             $this->forms->remove(...$entries);
         }
 
-        return ErasureReport::of(self::MODULE, [self::STORE => ErasureEffect::Deleted]);
+        return ErasureReport::of(self::MODULE, $effects);
     }
 
     /**
