@@ -6,11 +6,15 @@ namespace Phil\FormsBundle\Infrastructure\Doctrine;
 
 use DateTimeImmutable;
 use DateTimeZone;
+use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\ORM\EntityManagerInterface;
 use Override;
+use Phil\FormsBundle\Domain\Contract\AddressDigests;
 use Phil\FormsBundle\Domain\Contract\ChoicePlaces;
+use Phil\FormsBundle\Domain\Contract\SentForms;
+use Phil\FormsBundle\Domain\Exception\AlreadySent;
 use Phil\FormsBundle\Domain\Model\AbandonmentCount;
 use Phil\FormsBundle\Domain\Model\ChoiceCount;
 use Phil\FormsBundle\Domain\Model\Entry;
@@ -22,8 +26,11 @@ use Phil\FormsBundle\Domain\Repository\FormRepository;
  * `taken = taken + 1` under the capacity, so that the database settles two entries sent at once; an entry removed
  * gives its places back.
  */
-final readonly class DoctrineFormRepository implements FormRepository, ChoicePlaces
+final readonly class DoctrineFormRepository implements FormRepository, ChoicePlaces, SentForms, AddressDigests
 {
+    /** How many entries `entriesWithDigest()` holds in memory at once. */
+    private const int BATCH = 100;
+
     public function __construct(
         private EntityManagerInterface $entityManager,
         private ?DoctrineAttachments $attachments = null,
@@ -37,7 +44,18 @@ final readonly class DoctrineFormRepository implements FormRepository, ChoicePla
             $this->entityManager->persist($object);
         }
 
-        $this->entityManager->flush();
+        try {
+            $this->entityManager->flush();
+        } catch (UniqueConstraintViolationException $uniqueConstraintViolationException) {
+            // An entry has no other unique value a visitor could repeat: its identifier is new.
+            throw array_all($objects, static fn (Form|Entry $object): bool => $object instanceof Entry && null !== $object->sentKey) ? AlreadySent::meanwhile($uniqueConstraintViolationException) : $uniqueConstraintViolationException;
+        }
+    }
+
+    #[Override]
+    public function wasSent(string $sentKey): bool
+    {
+        return false !== $this->entityManager->getConnection()->fetchOne('SELECT 1 FROM '.$this->table(Entry::class).' WHERE sent_key = ?', [$sentKey]);
     }
 
     /**
@@ -190,20 +208,56 @@ final readonly class DoctrineFormRepository implements FormRepository, ChoicePla
     }
 
     #[Override]
-    public function about(string $subject, string $emailDigest): array
+    public function about(string $subject, string ...$emailDigests): array
     {
-        /** @var list<Entry> */
-        return $this->entityManager->createQueryBuilder()
+        $query = $this->entityManager->createQueryBuilder()
             ->select('entry')
             ->from(Entry::class, 'entry')
             ->where('entry.subject = :subject')
-            // An address proves only its mailbox: it never reaches an entry kept under an account's identifier.
-            ->orWhere('entry.subject IS NULL AND entry.emailDigest = :digest')
             ->setParameter('subject', $subject)
-            ->setParameter('digest', $emailDigest)
             ->orderBy('entry.submittedAt', 'ASC')
-            ->addOrderBy('entry.id', 'ASC')
-            ->getQuery()
-            ->getResult();
+            ->addOrderBy('entry.id', 'ASC');
+
+        if ([] !== $emailDigests) {
+            // An address proves only its mailbox: it never reaches an entry kept under an account's identifier.
+            $query->orWhere('entry.subject IS NULL AND entry.emailDigest IN (:digests)')
+                ->setParameter('digests', $emailDigests, ArrayParameterType::STRING);
+        }
+
+        /** @var list<Entry> */
+        return $query->getQuery()->getResult();
+    }
+
+    #[Override]
+    public function entriesWithDigest(): iterable
+    {
+        $after = '';
+
+        do {
+            /** @var list<Entry> $entries */
+            $entries = $this->entityManager->createQueryBuilder()
+                ->select('entry')
+                ->from(Entry::class, 'entry')
+                ->where('entry.emailDigest IS NOT NULL AND entry.id > :after')
+                ->setParameter('after', $after)
+                ->orderBy('entry.id', 'ASC')
+                ->setMaxResults(self::BATCH)
+                ->getQuery()
+                ->getResult();
+
+            foreach ($entries as $entry) {
+                $after = $entry->id;
+
+                yield $entry;
+
+                $this->entityManager->detach($entry);
+            }
+        } while (self::BATCH === \count($entries));
+    }
+
+    #[Override]
+    public function replaceDigest(Entry $entry, string $digest): void
+    {
+        $this->entityManager->getConnection()->update($this->table(Entry::class), ['email_digest' => $digest], ['id' => $entry->id, 'email_digest' => $entry->emailDigest]);
     }
 }

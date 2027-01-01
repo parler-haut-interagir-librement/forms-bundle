@@ -47,7 +47,7 @@ saved first, so a notifier that fails loses nothing.
 | Stateless CSRF token of the page | Implemented and tested |
 | `EntryType`, `FormController` and `config/routes.php` | Implemented and tested |
 | `EmailNotifier`, `WebhookNotifier` | Implemented and tested |
-| `DoctrineFormRepository`, `phil:forms:purge`, `phil:forms:reread-webhooks` | Implemented and tested |
+| `DoctrineFormRepository`, `phil:forms:purge`, `phil:forms:reread-webhooks`, `phil:forms:rekey-addresses` | Implemented and tested |
 | Flex recipe: the bundle, its configuration, its routes | Implemented and tested |
 | Templates and translations, English and French | Implemented and tested |
 
@@ -62,6 +62,7 @@ saved first, so a notifier that fails loses nothing.
 | [Extension points](doc/extension-points.md) | What an application implements, configures, replaces or relies on. |
 | [Testing](doc/testing.md) | How the bundle is tested. |
 | [Reference](doc/reference.md) | Every type of the bundle. |
+| [Upgrade](UPGRADE.md) | What changes from one minor version to the next, and what to do. |
 
 ## Quick start
 

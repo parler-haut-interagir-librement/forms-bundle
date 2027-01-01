@@ -9,6 +9,7 @@ use Phil\AccessLinks\AccessLinks;
 use Phil\AccessLinks\Dbal\DbalInvitationStore;
 use Phil\AccessLinks\TokenHasher;
 use Phil\FormLogic\Logic\FormLogic;
+use Phil\FormsBundle\Application\AddressRekeying;
 use Phil\FormsBundle\Application\Contract\LinkRecords;
 use Phil\FormsBundle\Application\Contract\PersonalLinks;
 use Phil\FormsBundle\Application\CurrentSubject;
@@ -16,19 +17,23 @@ use Phil\FormsBundle\Application\EntryNotifier;
 use Phil\FormsBundle\Application\HmacEmailDigester;
 use Phil\FormsBundle\Application\Retention;
 use Phil\FormsBundle\Application\SealedValues;
+use Phil\FormsBundle\Application\SentKeys;
 use Phil\FormsBundle\Application\Submissions;
 use Phil\FormsBundle\Domain\Contract\AbandonmentCounts;
+use Phil\FormsBundle\Domain\Contract\AddressDigests;
 use Phil\FormsBundle\Domain\Contract\AttachmentStore;
 use Phil\FormsBundle\Domain\Contract\ChoicePlaces;
 use Phil\FormsBundle\Domain\Contract\ConditionEvaluator;
 use Phil\FormsBundle\Domain\Contract\EntryAttachments;
 use Phil\FormsBundle\Domain\Contract\FieldSealer;
+use Phil\FormsBundle\Domain\Contract\SentForms;
 use Phil\FormsBundle\Domain\Logic\BasicConditions;
 use Phil\FormsBundle\Domain\Repository\FormRepository;
 use Phil\FormsBundle\Infrastructure\AccessLinks\AccessLinksPersonalLinks;
 use Phil\FormsBundle\Infrastructure\AccessLinks\InvitationRecords;
 use Phil\FormsBundle\Infrastructure\AccessLinks\LinkSchemaListener;
 use Phil\FormsBundle\Infrastructure\Console\PurgeEntriesCommand;
+use Phil\FormsBundle\Infrastructure\Console\RekeyAddressesCommand;
 use Phil\FormsBundle\Infrastructure\Console\RereadWebhooksCommand;
 use Phil\FormsBundle\Infrastructure\Doctrine\BinaryKeysListener;
 use Phil\FormsBundle\Infrastructure\Doctrine\DoctrineAbandonmentCounts;
@@ -57,7 +62,7 @@ use Symfony\Component\HttpClient\NoPrivateNetworkHttpClient;
  * configured, the privacy module when `phil/privacy-bundle` is installed, and the commands when the console is. The
  * sealer of sensitive values is wired by `FieldSealerPass`, from the parameters of `sealing`.
  *
- * @phpstan-type Config array{sender: ?string, subject_prefix: string, webhook_secret: ?string, template: string, digest_key: string, allow_unsealed_sensitive: bool, sealing: array{key: ?string, kms: ?string}, abandonment: bool, links: array{keys: list<string>}}
+ * @phpstan-type Config array{sender: ?string, subject_prefix: string, webhook_secret: ?string, template: string, digest_key: string, previous_digest_keys: list<string>, allow_unsealed_sensitive: bool, sealing: array{key: ?string, kms: ?string}, abandonment: bool, links: array{keys: list<string>}}
  */
 final class FormsServices
 {
@@ -106,7 +111,11 @@ final class FormsServices
         $container->register(BasicConditions::class, BasicConditions::class);
         $container->setAlias(ConditionEvaluator::class, BasicConditions::class);
 
-        $container->register(HmacEmailDigester::class, HmacEmailDigester::class)->setArguments([$config['digest_key']]);
+        $container->register(HmacEmailDigester::class, HmacEmailDigester::class)->setArguments([$config['digest_key'], $config['previous_digest_keys']]);
+        $container->register(SentKeys::class, SentKeys::class)->setArguments([$config['digest_key']]);
+        $container->setAlias(SentForms::class, DoctrineFormRepository::class);
+        $container->setAlias(AddressDigests::class, DoctrineFormRepository::class);
+
         $digester = new Reference(HmacEmailDigester::class);
         $container->register(SealedValues::class, SealedValues::class)->setArguments([$sealer])->setPublic(true);
 
@@ -139,6 +148,8 @@ final class FormsServices
                 new Reference(CurrentSubject::class, ContainerInterface::NULL_ON_INVALID_REFERENCE),
                 new Reference(PersonalLinks::class, ContainerInterface::NULL_ON_INVALID_REFERENCE),
                 $config['abandonment'],
+                new Reference(SentKeys::class),
+                new Reference(SentForms::class),
             ])
             ->addTag('controller.service_arguments')
             ->setPublic(true);
@@ -180,6 +191,7 @@ final class FormsServices
         if (class_exists(Command::class)) {
             $container->register(PurgeEntriesCommand::class, PurgeEntriesCommand::class)->setArguments([new Reference(Retention::class), new Reference(EntryAttachments::class)])->addTag('console.command');
             $container->register(RereadWebhooksCommand::class, RereadWebhooksCommand::class)->setArguments([new Reference(FormRepository::class)])->addTag('console.command');
+            $container->register(RekeyAddressesCommand::class, RekeyAddressesCommand::class)->setArguments([new Definition(AddressRekeying::class, [new Reference(AddressDigests::class), $digester, new Reference(SealedValues::class)])])->addTag('console.command');
         }
     }
 

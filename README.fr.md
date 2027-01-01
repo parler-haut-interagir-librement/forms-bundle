@@ -1,4 +1,4 @@
-<!-- phil-dev source-sha256=749513d2c921645f9e922a3b05bede41e651de1fba23574ebf8063c7c15a55c2 -->
+<!-- phil-dev source-sha256=d594c6e9993492a809d370010b7bf8fb77d81a876ba670a5e592461e95b37bae -->
 # phil/forms-bundle
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/parler-haut-interagir-librement/forms-bundle/badge)](https://scorecard.dev/viewer/?uri=github.com/parler-haut-interagir-librement/forms-bundle)
@@ -53,7 +53,7 @@ notificateur qui échoue ne fait rien perdre.
 | Jeton CSRF sans état de la page | Implémenté et testé |
 | `EntryType`, `FormController` et `config/routes.php` | Implémenté et testé |
 | `EmailNotifier`, `WebhookNotifier` | Implémenté et testé |
-| `DoctrineFormRepository`, `phil:forms:purge`, `phil:forms:reread-webhooks` | Implémenté et testé |
+| `DoctrineFormRepository`, `phil:forms:purge`, `phil:forms:reread-webhooks`, `phil:forms:rekey-addresses` | Implémenté et testé |
 | Recette Flex : le bundle, sa configuration, ses routes | Implémenté et testé |
 | Gabarits et traductions, en anglais et en français | Implémenté et testé |
 
@@ -68,6 +68,7 @@ notificateur qui échoue ne fait rien perdre.
 | [Points d'extension](doc/fr/extension-points.md) | Ce qu'une application implémente, configure, remplace ou utilise. |
 | [Tests](doc/fr/testing.md) | La façon dont le bundle est testé. |
 | [Référence](doc/fr/reference.md) | Chaque type du bundle. |
+| [Mise à niveau](UPGRADE.fr.md) | Ce qui change d'une version mineure à la suivante, et quoi faire. |
 
 ## Démarrage rapide
 
